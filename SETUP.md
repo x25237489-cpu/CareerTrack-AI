@@ -13,5 +13,8 @@ The first version is a private, authenticated application tracker. No real recru
 ## Current scope
 Manual entry, edit, search, status filters, action deadlines, CSV export, review-only pasted email import, and server-triggered history. Pasted text stays in the browser until saved. No AI extraction or screenshot OCR yet. No Gmail access. Sessions intentionally are not persisted across reloads. No external update endpoint or ChatGPT-to-Supabase integration is active. A narrowly scoped authenticated integration must be configured separately before chat updates are possible.
 
+The CareerAgent approval centre uses `supabase/careeragent_approval.sql` in the existing project. It displays private packages only after sign-in and records approve or reject decisions through a server function. Approval does not submit an application until a separate, controlled executor is connected. Keep CVs, drafts and any server credential outside this public repository.
+
 ## Deployment state
-Source only; database provisioning, deployment, browser tests and access-control tests are pending. Do not treat this as a security-audited production system.
+The connected Supabase project has an owner-restricted application tracker and CareerAgent approval tables. The current review screen is source-controlled here; private package processing and application execution are still pending. Do not treat this as a fully security-audited production system.
+

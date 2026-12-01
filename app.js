@@ -3,7 +3,7 @@ import {SUPABASE_URL,SUPABASE_PUBLIC_KEY} from './config.js';
 const $=id=>document.getElementById(id);
 const statuses=['Saved','Applied','Acknowledged','Assessment','Interview','Final interview','Offer','Rejected','Withdrawn'];
 const form=$('record'), fields=['company','role','sector','status','applied_on','deadline','location','sponsorship','next_action','notes'];
-let db, user=null, records=[], editing=null, generation=0;
+let db, user=null, records=[], editing=null, generation=0, packages=[], selectedPackage=null, packageGeneration=0;
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Dublin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 function el(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n;}
 function msg(id,value){$(id).textContent=value;}
@@ -25,5 +25,35 @@ $('search').oninput=render;$('filter').onchange=render;$('add').onclick=()=>open
 form.onsubmit=async e=>{e.preventDefault();if(!user)return;const btn=form.querySelector('button.primary');btn.disabled=true;try{const payload=Object.fromEntries(fields.map(f=>[f,form.elements[f].value.trim()]));for(const f of ['deadline','applied_on'])if(!payload[f])payload[f]=null;const result=editing?await db.from('applications').update(payload).eq('id',editing):await db.from('applications').insert(payload);if(result.error){msg('editmsg',result.error.code==='23505'?'A matching company and role already exists. Edit that record instead.':result.error.message);return;}$('editor').close();$('mail').value='';await load();}finally{btn.disabled=false;}};
 $('remove').onclick=async()=>{if(!editing||!confirm('Remove this application from the dashboard? Its audit history is retained.'))return;const {error}=await db.from('applications').delete().eq('id',editing);if(error){msg('editmsg',error.message);return;}$('editor').close();await load();};
 $('export').onclick=()=>{const quote=v=>{let s=String(v??'');if(/^[\s]*[=+\-@]/.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};const csv=[fields.join(','),...records.map(r=>fields.map(f=>quote(r[f])).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='careertrack.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
-function session(s){const previous=user?.id;user=s?.user||null;if(previous!==user?.id){generation++;records=[];render();$('mail').value='';form.reset();$('history').replaceChildren();if($('editor').open)$('editor').close();}$('login').hidden=!!user;$('workspace').hidden=!user;$('logout').hidden=!user;if(user)setTimeout(load,0);}
+function renderPackages(){
+ const pending=packages.filter(p=>p.status==='pending_review').length;
+ msg('packageCount',`${pending} awaiting review`);
+ $('packages').replaceChildren(...packages.map(p=>{const row=el('div','','package-row'),info=el('div',''),button=el('button','Review package');info.append(el('strong',`${p.company} — ${p.title}`),el('small',`${p.location||'Location not stated'} · ${p.status.replaceAll('_',' ')}`));button.type='button';button.onclick=()=>openPackage(p);row.append(info,button);return row;}));
+ if(!packages.length)$('packages').append(el('p','No application packages yet. New drafts will appear here after the private worker is connected.','muted'));
+}
+async function loadPackages(){
+ const version=++packageGeneration,uid=user?.id;if(!uid)return;
+ const {data,error}=await db.from('careeragent_packages').select('*').order('created_at',{ascending:false}).limit(50);
+ if(version!==packageGeneration||user?.id!==uid)return;
+ if(error){msg('packagemsg',`Approval centre unavailable: ${error.message}`);return;}
+ packages=data||[];msg('packagemsg','');renderPackages();
+}
+function openPackage(p){
+ selectedPackage=p;msg('packageTitle',`${p.company} — ${p.title}`);msg('packageMeta',`${p.location||'Location not stated'} · ${p.start_date} · ${p.status.replaceAll('_',' ')}`);
+ for(const [id,value] of [['packageReview',p.review_text],['packageDescription',p.job_description],['packageCv',p.cv_draft],['packageLetter',p.cover_letter]])msg(id,value||'Not supplied.');
+ const link=$('packageJobLink');try{const url=new URL(p.job_url);if(url.protocol!=='https:')throw Error();link.href=url.href;link.hidden=false;}catch{link.removeAttribute('href');link.hidden=true;}
+ $('approvePackage').hidden=p.status!=='pending_review';$('rejectPackage').hidden=p.status!=='pending_review';msg('packageDecisionMsg','');$('packageDialog').showModal();
+}
+async function decidePackage(decision){
+ const p=selectedPackage;if(!user||!p||p.status!=='pending_review')return;
+ $('approvePackage').disabled=true;$('rejectPackage').disabled=true;msg('packageDecisionMsg','Recording your decision…');
+ try{
+  const {error}=await db.rpc('careeragent_decide_package',{p_package_id:p.id,p_expected_hash:p.payload_hash,p_decision:decision});
+  if(error){msg('packageDecisionMsg',error.message);return;}
+  $('packageDialog').close();selectedPackage=null;await loadPackages();
+ }finally{$('approvePackage').disabled=false;$('rejectPackage').disabled=false;}
+}
+$('approvePackage').onclick=()=>decidePackage('approved');$('rejectPackage').onclick=()=>decidePackage('rejected');$('closePackage').onclick=()=>$('packageDialog').close();
+function session(s){const previous=user?.id;user=s?.user||null;if(previous!==user?.id){generation++;packageGeneration++;records=[];packages=[];selectedPackage=null;render();renderPackages();$('mail').value='';form.reset();$('history').replaceChildren();if($('editor').open)$('editor').close();if($('packageDialog').open)$('packageDialog').close();}$('login').hidden=!!user;$('workspace').hidden=!user;$('logout').hidden=!user;if(user)setTimeout(()=>{load();loadPackages();},0);}
 if(!SUPABASE_URL||!SUPABASE_PUBLIC_KEY){msg('loginmsg','Database setup required. See SETUP.md in the repository.');$('signin').querySelector('button').disabled=true;}else{db=createClient(SUPABASE_URL,SUPABASE_PUBLIC_KEY,{auth:{persistSession:false,autoRefreshToken:true,detectSessionInUrl:false}});db.auth.onAuthStateChange((_event,s)=>session(s));$('signin').onsubmit=async e=>{e.preventDefault();const btn=$('signin').querySelector('button');btn.disabled=true;try{const {error}=await db.auth.signInWithPassword({email:$('email').value,password:$('password').value});$('password').value='';msg('loginmsg',error?error.message:'');}finally{btn.disabled=false;}};$('logout').onclick=async()=>{const {error}=await db.auth.signOut();if(error)msg('message',error.message);};}
+
