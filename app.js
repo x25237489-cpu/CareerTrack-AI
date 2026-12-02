@@ -1,5 +1,6 @@
 import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 import {SUPABASE_URL,SUPABASE_PUBLIC_KEY} from './config.js';
+import {renderDocumentPreview,safeFileStem,makeWordBlob,makePdfBlob} from './documents.js';
 const $=id=>document.getElementById(id);
 const statuses=['Saved','Applied','Acknowledged','Assessment','Interview','Final interview','Offer','Rejected','Withdrawn'];
 const form=$('record'), fields=['company','role','sector','status','applied_on','deadline','location','sponsorship','next_action','notes'];
@@ -40,10 +41,43 @@ async function loadPackages(){
 }
 function openPackage(p){
  selectedPackage=p;msg('packageTitle',`${p.company} — ${p.title}`);msg('packageMeta',`${p.location||'Location not stated'} · ${p.start_date} · ${p.status.replaceAll('_',' ')}`);
- for(const [id,value] of [['packageReview',p.review_text],['packageDescription',p.job_description],['packageCv',p.cv_draft],['packageLetter',p.cover_letter]])msg(id,value||'Not supplied.');
+ for(const [id,value] of [['packageReview',p.review_text],['packageDescription',p.job_description]])msg(id,value||'Not supplied.');
+ renderDocumentPreview($('packageCv'),p.cv_draft||'Not supplied.');renderDocumentPreview($('packageLetter'),p.cover_letter||'Not supplied.');
  const link=$('packageJobLink');try{const url=new URL(p.job_url);if(url.protocol!=='https:')throw Error();link.href=url.href;link.hidden=false;}catch{link.removeAttribute('href');link.hidden=true;}
  $('approvePackage').hidden=p.status!=='pending_review';$('rejectPackage').hidden=p.status!=='pending_review';msg('packageDecisionMsg','');$('packageDialog').showModal();
 }
+const libraryPromises=new Map();
+function loadLibrary(name,path,integrity){
+ if(!libraryPromises.has(name))libraryPromises.set(name,new Promise((resolve,reject)=>{
+  const script=document.createElement('script');script.src=path;script.integrity=integrity;script.crossOrigin='anonymous';script.onload=resolve;script.onerror=()=>reject(new Error('Document converter could not load. Try again online.'));document.head.append(script);
+ }).catch(error=>{libraryPromises.delete(name);throw error;}));
+ return libraryPromises.get(name);
+}
+function saveBlob(blob,filename){const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+async function downloadPackage(kind,format,button){
+ const p=selectedPackage;if(!user||!p||!$('packageDialog').open)return;
+ button.disabled=true;msg('packageDecisionMsg',`Creating ${format.toUpperCase()}…`);
+ try{
+  const value=kind==='cv'?p.cv_draft:p.cover_letter;
+  if(!value?.trim())throw new Error('This draft is empty.');
+  let blob;
+  if(format==='docx'){
+   await loadLibrary('docx','https://cdn.jsdelivr.net/npm/docx@9.16.2/dist/index.iife.js','sha256-EoCyALc4TIg6ZOUk7JKBwJ6S0+ABbUWdH1iiwwti7Ao=');
+   blob=await makeWordBlob(value,window.docx);
+  }else{
+   await loadLibrary('jspdf','https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js','sha256-5lUfzcMvCdaFOyxRJtGNAdlEfg2mGKQaEevu4PbCDVQ=');
+   const response=await fetch('https://raw.githubusercontent.com/google/fonts/main/ofl/lato/Lato-Regular.ttf');
+   if(!response.ok)throw new Error('PDF font could not load.');
+   const font=await response.arrayBuffer();
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',font)),b=>b.toString(16).padStart(2,'0')).join('');
+   if(hash!=='d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251')throw new Error('PDF font verification failed.');
+   blob=makePdfBlob(value,window.jspdf.jsPDF,font);
+  }
+  saveBlob(blob,`${safeFileStem(p,kind)}.${format}`);
+  msg('packageDecisionMsg',`${kind==='cv'?'CV':'Cover letter'} ${format.toUpperCase()} downloaded. This is still a draft.`);
+ }catch(error){msg('packageDecisionMsg',`Download failed: ${error.message}`);}finally{button.disabled=false;}
+}
+for(const [id,kind,format] of [['cvWord','cv','docx'],['cvPdf','cv','pdf'],['letterWord','letter','docx'],['letterPdf','letter','pdf']])$(id).onclick=()=>downloadPackage(kind,format,$(id));
 async function decidePackage(decision){
  const p=selectedPackage;if(!user||!p||p.status!=='pending_review')return;
  $('approvePackage').disabled=true;$('rejectPackage').disabled=true;msg('packageDecisionMsg','Recording your decision…');
